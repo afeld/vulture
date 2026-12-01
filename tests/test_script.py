@@ -21,7 +21,7 @@ def test_module_with_implicit_whitelists():
 def test_module_without_whitelists():
     assert (
         call_vulture(["vulture/", "--exclude", "whitelists"])
-        == ExitCode.DeadCode
+        == ExitCode.NoDeadCode
     )
 
 
@@ -89,7 +89,7 @@ def test_make_whitelist():
         call_vulture(
             ["vulture/", "--make-whitelist", "--exclude", "whitelists"]
         )
-        == ExitCode.DeadCode
+        == ExitCode.NoDeadCode
     )
     assert (
         call_vulture(["vulture/", "--make-whitelist"]) == ExitCode.NoDeadCode

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from vulture import lines, noqa, utils
 from vulture.config import InputError, make_config
+from vulture.jedi_analysis import used_items
 from vulture.reachability import Reachability
 from vulture.utils import ExitCode
 
@@ -38,14 +39,6 @@ ERROR_CODES = {
     "variable": "V107",
     "unreachable_code": "V201",
 }
-
-
-def _get_unused_items(defined_items, used_names):
-    unused_items = [
-        item for item in set(defined_items) if item.name not in used_names
-    ]
-    unused_items.sort(key=lambda item: item.name.lower())
-    return unused_items
 
 
 def _is_special_name(name):
@@ -191,7 +184,10 @@ class Vulture(ast.NodeVisitor):
     """Find dead code."""
 
     def __init__(
-        self, verbose=False, ignore_names=None, ignore_decorators=None
+        self,
+        verbose=False,
+        ignore_names=None,
+        ignore_decorators=None,
     ):
         self.verbose = verbose
 
@@ -208,9 +204,12 @@ class Vulture(ast.NodeVisitor):
         self.unreachable_code = get_list("unreachable_code")
 
         self.used_names = utils.LoggingSet("name", self.verbose)
-
         self.ignore_names = ignore_names or []
         self.ignore_decorators = ignore_decorators or []
+        self._sources = []
+        self._item_positions = {}
+        self._implicit_used_names = set()
+        self._used_items = None
 
         self.filename = Path()
         self.code = []
@@ -225,6 +224,7 @@ class Vulture(ast.NodeVisitor):
         self.reachability = Reachability(report=report)
 
     def scan(self, code, filename=""):
+        self._used_items = None
         filename = Path(filename)
         self.code = code.splitlines()
         self.noqa_lines = noqa.parse_noqa(self.code)
@@ -256,6 +256,8 @@ class Vulture(ast.NodeVisitor):
         else:
             # When parsing type comments, visiting can throw SyntaxError.
             try:
+                self._source_index = len(self._sources)
+                self._sources.append((filename, code))
                 self.visit(node)
             except SyntaxError as err:
                 handle_syntax_error(err)
@@ -379,31 +381,54 @@ class Vulture(ast.NodeVisitor):
 
     @property
     def unused_classes(self):
-        return _get_unused_items(self.defined_classes, self.used_names)
+        return self._unused_items(self.defined_classes)
 
     @property
     def unused_funcs(self):
-        return _get_unused_items(self.defined_funcs, self.used_names)
+        return self._unused_items(self.defined_funcs)
 
     @property
     def unused_imports(self):
-        return _get_unused_items(self.defined_imports, self.used_names)
+        return self._unused_items(self.defined_imports)
 
     @property
     def unused_methods(self):
-        return _get_unused_items(self.defined_methods, self.used_names)
+        return self._unused_items(self.defined_methods)
 
     @property
     def unused_props(self):
-        return _get_unused_items(self.defined_props, self.used_names)
+        return self._unused_items(self.defined_props)
 
     @property
     def unused_vars(self):
-        return _get_unused_items(self.defined_vars, self.used_names)
+        return self._unused_items(self.defined_vars)
 
     @property
     def unused_attrs(self):
-        return _get_unused_items(self.defined_attrs, self.used_names)
+        return self._unused_items(self.defined_attrs)
+
+    def _unused_items(self, items):
+        if self._used_items is None:
+            all_items = (
+                list(self.defined_attrs)
+                + list(self.defined_classes)
+                + list(self.defined_funcs)
+                + list(self.defined_imports)
+                + list(self.defined_methods)
+                + list(self.defined_props)
+                + list(self.defined_vars)
+            )
+            self._used_items = used_items(
+                self._sources,
+                self._item_positions,
+                all_items,
+                self._implicit_used_names,
+                self._log,
+                self.used_names,
+            )
+        return sorted(
+            set(items) - self._used_items, key=lambda item: item.name.lower()
+        )
 
     def _log(self, *args, file=None, force=False):
         if self.verbose or force:
@@ -432,6 +457,7 @@ class Vulture(ast.NodeVisitor):
                 node,
                 confidence=90,
                 ignore=_ignore_import,
+                position_node=name_and_alias,
             )
             if alias is not None:
                 self.used_names.add(name_and_alias.name)
@@ -445,6 +471,7 @@ class Vulture(ast.NodeVisitor):
         message="",
         confidence=DEFAULT_CONFIDENCE,
         ignore=None,
+        position_node=None,
     ):
         def ignored(lineno):
             return (
@@ -460,17 +487,21 @@ class Vulture(ast.NodeVisitor):
         if ignored(first_lineno):
             self._log(f'Ignoring {typ} "{name}"')
         else:
-            collection.append(
-                Item(
-                    name,
-                    typ,
-                    self.filename,
-                    first_lineno,
-                    lines.get_last_line_number(last_node),
-                    message=message,
-                    confidence=confidence,
-                )
+            item = Item(
+                name,
+                typ,
+                self.filename,
+                first_lineno,
+                lines.get_last_line_number(last_node),
+                message=message,
+                confidence=confidence,
             )
+            collection.append(item)
+            if typ != "unreachable_code":
+                self._item_positions[id(item)] = (
+                    self._source_index,
+                    (position_node or first_node).lineno,
+                )
 
     def _define_variable(self, name, node, confidence=DEFAULT_CONFIDENCE):
         self._define(
@@ -505,7 +536,9 @@ class Vulture(ast.NodeVisitor):
             and isinstance(node.op, ast.Mod)
             and self._is_locals_call(node.right)
         ):
-            self.used_names |= set(re.findall(r"%\((\w+)\)", node.left.value))
+            names = set(re.findall(r"%\((\w+)\)", node.left.value))
+            self._implicit_used_names.update(names)
+            self.used_names.update(names)
 
     def visit_Call(self, node):
         # Count getattr/hasattr(x, "some_attr", ...) as usage of some_attr.
@@ -515,6 +548,7 @@ class Vulture(ast.NodeVisitor):
         ):
             attr_name_arg = node.args[1]
             if utils.is_ast_string(attr_name_arg):
+                self._implicit_used_names.add(attr_name_arg.value)
                 self.used_names.add(attr_name_arg.value)
 
         # Parse variable names in new format strings:
@@ -547,6 +581,7 @@ class Vulture(ast.NodeVisitor):
             vars = re.sub(r"\[\w*\]", "", field_name).split(".")
             for var in vars:
                 if is_identifier(var):
+                    self._implicit_used_names.add(var)
                     self.used_names.add(var)
 
     @staticmethod
@@ -579,6 +614,9 @@ class Vulture(ast.NodeVisitor):
             utils.get_decorator_name(decorator)
             for decorator in node.decorator_list
         ]
+        if "@pytest.fixture" in decorator_names:
+            self._implicit_used_names.add(node.name)
+            self.used_names.add(node.name)
 
         first_arg = node.args.args[0].arg if node.args.args else None
 
@@ -616,11 +654,9 @@ class Vulture(ast.NodeVisitor):
             self._add_aliases(node)
 
     def visit_Name(self, node):
-        if (
-            isinstance(node.ctx, (ast.Load, ast.Del))
-            and node.id not in IGNORED_VARIABLE_NAMES
-        ):
-            self.used_names.add(node.id)
+        if isinstance(node.ctx, (ast.Load, ast.Del)):
+            if node.id not in IGNORED_VARIABLE_NAMES:
+                self.used_names.add(node.id)
         elif isinstance(node.ctx, (ast.Param, ast.Store)):
             self._define_variable(node.id, node)
 
@@ -629,10 +665,12 @@ class Vulture(ast.NodeVisitor):
             assert isinstance(node.value, (ast.List, ast.Tuple))
             for elt in node.value.elts:
                 if utils.is_ast_string(elt):
+                    self._implicit_used_names.add(elt.value)
                     self.used_names.add(elt.value)
 
     def visit_MatchClass(self, node):
         for kwd_attr in node.kwd_attrs:
+            self._implicit_used_names.add(kwd_attr)
             self.used_names.add(kwd_attr)
 
     def visit(self, node):

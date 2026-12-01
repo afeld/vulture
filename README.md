@@ -223,11 +223,11 @@ unused_code = v.get_unused_code()  # returns a list of `Item` objects
 
 ## How does it work?
 
-Vulture uses the `ast` module to build abstract syntax trees for all
-given files. While traversing all syntax trees it records the names of
-defined and used objects. Afterwards, it reports the objects which have
-been defined, but not used. This analysis ignores scopes and only takes
-object names into account.
+Vulture uses the `ast` module to collect definitions and report their source
+locations. Jedi resolves references between those definitions and their uses,
+including non-call references such as callbacks. Unresolved references and
+dynamic-use heuristics suppress matching names conservatively. Vulture
+continues to use its own analysis for unreachable code.
 
 Vulture also detects unreachable code by looking for code after
 `return`, `break`, `continue` and `raise` statements, and by searching

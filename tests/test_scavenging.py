@@ -115,9 +115,7 @@ func()
     check(v.defined_methods, ["func"])
     check(v.unused_classes, ["Bar"])
     check(v.unused_funcs, [])
-    # Bar.func is unused, but it's hard to detect this without producing a
-    # false positive in test_function_and_method2.
-    check(v.unused_methods, [])
+    check(v.unused_methods, ["func"])
 
 
 def test_function_and_method2(v):
@@ -537,7 +535,7 @@ class OtherClass:
     check(v.unused_classes, ["OtherClass"])
     check(v.unused_funcs, ["other_func"])
     check(v.unused_methods, [])
-    check(v.unused_vars, [])
+    check(v.unused_vars, ["cls", "method"])
 
 
 def test_async_function_name_in_test_file(v):
@@ -615,7 +613,7 @@ foo.a = 2
     check(v.defined_attrs, ["a"])
     check(v.defined_vars, ["a"])
     check(v.used_names, ["a", "foo"])
-    check(v.unused_attrs, [])
+    check(v.unused_attrs, ["a"])
 
 
 def test_boolean(v):

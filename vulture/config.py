@@ -29,7 +29,7 @@ DEFAULTS = {
 
 class InputError(Exception):
     def __init__(self, message):
-        self.message = message
+        super().__init__(message)
 
 
 def _check_input_config(data):

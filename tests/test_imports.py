@@ -148,10 +148,10 @@ def test_import_original_use_original(v):
     check(v.defined_imports, ["A", "B", "C", "D"])
     check(v.defined_vars, ["D"])
     check(v.used_names, ["A", "B", "C", "D"])
-    check(v.unused_classes, [])
-    check(v.unused_funcs, [])
+    check(v.unused_classes, ["A", "B"])
+    check(v.unused_funcs, ["C"])
     check(v.unused_imports, [])
-    check(v.unused_vars, [])
+    check(v.unused_vars, ["D"])
 
 
 def test_import_original_use_alias(v):
