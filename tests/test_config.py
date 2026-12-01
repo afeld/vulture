@@ -166,6 +166,7 @@ def test_config_merging():
         exclude=["cli_exclude"],
         ignore_decorators=["cli_deco"],
         ignore_names=["cli_name"],
+        jedi=False,
         config="pyproject.toml",
         make_whitelist=True,
         min_confidence=20,
@@ -173,6 +174,12 @@ def test_config_merging():
         verbose=True,
     )
     assert result == expected
+
+
+def test_jedi_config():
+    assert make_config(["--jedi", "path"])["jedi"] is True
+    toml = get_toml_bytes('[tool.vulture]\njedi = true\npaths = ["path"]\n')
+    assert make_config([], toml)["jedi"] is True
 
 
 def test_toml_config_custom_path():

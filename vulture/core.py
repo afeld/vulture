@@ -9,6 +9,7 @@ from pathlib import Path
 
 from vulture import lines, noqa, utils
 from vulture.config import InputError, make_config
+from vulture.jedi_analysis import JediAnalysisError, used_callables
 from vulture.reachability import Reachability
 from vulture.utils import ExitCode
 
@@ -191,7 +192,11 @@ class Vulture(ast.NodeVisitor):
     """Find dead code."""
 
     def __init__(
-        self, verbose=False, ignore_names=None, ignore_decorators=None
+        self,
+        verbose=False,
+        ignore_names=None,
+        ignore_decorators=None,
+        jedi=False,
     ):
         self.verbose = verbose
 
@@ -211,6 +216,11 @@ class Vulture(ast.NodeVisitor):
 
         self.ignore_names = ignore_names or []
         self.ignore_decorators = ignore_decorators or []
+        self.jedi = jedi
+        self._sources = []
+        self._callable_positions = {}
+        self._implicit_used_names = set()
+        self._jedi_used = None
 
         self.filename = Path()
         self.code = []
@@ -225,6 +235,7 @@ class Vulture(ast.NodeVisitor):
         self.reachability = Reachability(report=report)
 
     def scan(self, code, filename=""):
+        self._jedi_used = None
         filename = Path(filename)
         self.code = code.splitlines()
         self.noqa_lines = noqa.parse_noqa(self.code)
@@ -256,6 +267,9 @@ class Vulture(ast.NodeVisitor):
         else:
             # When parsing type comments, visiting can throw SyntaxError.
             try:
+                if self.jedi:
+                    self._source_index = len(self._sources)
+                    self._sources.append((filename, code))
                 self.visit(node)
             except SyntaxError as err:
                 handle_syntax_error(err)
@@ -383,6 +397,8 @@ class Vulture(ast.NodeVisitor):
 
     @property
     def unused_funcs(self):
+        if self.jedi:
+            return self._unused_callables(self.defined_funcs)
         return _get_unused_items(self.defined_funcs, self.used_names)
 
     @property
@@ -391,6 +407,8 @@ class Vulture(ast.NodeVisitor):
 
     @property
     def unused_methods(self):
+        if self.jedi:
+            return self._unused_callables(self.defined_methods)
         return _get_unused_items(self.defined_methods, self.used_names)
 
     @property
@@ -404,6 +422,21 @@ class Vulture(ast.NodeVisitor):
     @property
     def unused_attrs(self):
         return _get_unused_items(self.defined_attrs, self.used_names)
+
+    def _unused_callables(self, items):
+        if self._jedi_used is None:
+            callables = list(self.defined_funcs) + list(self.defined_methods)
+            self._jedi_used = used_callables(
+                self._sources,
+                self._callable_positions,
+                callables,
+                self.used_names,
+                self._implicit_used_names,
+                self._log,
+            )
+        return sorted(
+            set(items) - self._jedi_used, key=lambda item: item.name.lower()
+        )
 
     def _log(self, *args, file=None, force=False):
         if self.verbose or force:
@@ -435,6 +468,7 @@ class Vulture(ast.NodeVisitor):
             )
             if alias is not None:
                 self.used_names.add(name_and_alias.name)
+                self._implicit_used_names.add(name_and_alias.name)
 
     def _define(
         self,
@@ -460,17 +494,21 @@ class Vulture(ast.NodeVisitor):
         if ignored(first_lineno):
             self._log(f'Ignoring {typ} "{name}"')
         else:
-            collection.append(
-                Item(
-                    name,
-                    typ,
-                    self.filename,
-                    first_lineno,
-                    lines.get_last_line_number(last_node),
-                    message=message,
-                    confidence=confidence,
-                )
+            item = Item(
+                name,
+                typ,
+                self.filename,
+                first_lineno,
+                lines.get_last_line_number(last_node),
+                message=message,
+                confidence=confidence,
             )
+            collection.append(item)
+            if self.jedi and typ in ("function", "method"):
+                self._callable_positions[id(item)] = (
+                    self._source_index,
+                    first_node.lineno,
+                )
 
     def _define_variable(self, name, node, confidence=DEFAULT_CONFIDENCE):
         self._define(
@@ -505,7 +543,9 @@ class Vulture(ast.NodeVisitor):
             and isinstance(node.op, ast.Mod)
             and self._is_locals_call(node.right)
         ):
-            self.used_names |= set(re.findall(r"%\((\w+)\)", node.left.value))
+            names = set(re.findall(r"%\((\w+)\)", node.left.value))
+            self.used_names |= names
+            self._implicit_used_names.update(names)
 
     def visit_Call(self, node):
         # Count getattr/hasattr(x, "some_attr", ...) as usage of some_attr.
@@ -516,6 +556,7 @@ class Vulture(ast.NodeVisitor):
             attr_name_arg = node.args[1]
             if utils.is_ast_string(attr_name_arg):
                 self.used_names.add(attr_name_arg.value)
+                self._implicit_used_names.add(attr_name_arg.value)
 
         # Parse variable names in new format strings:
         # "{my_var}".format(**locals())
@@ -548,6 +589,7 @@ class Vulture(ast.NodeVisitor):
             for var in vars:
                 if is_identifier(var):
                     self.used_names.add(var)
+                    self._implicit_used_names.add(var)
 
     @staticmethod
     def _is_locals_call(node):
@@ -630,10 +672,12 @@ class Vulture(ast.NodeVisitor):
             for elt in node.value.elts:
                 if utils.is_ast_string(elt):
                     self.used_names.add(elt.value)
+                    self._implicit_used_names.add(elt.value)
 
     def visit_MatchClass(self, node):
         for kwd_attr in node.kwd_attrs:
             self.used_names.add(kwd_attr)
+            self._implicit_used_names.add(kwd_attr)
 
     def visit(self, node):
         # Visit children nodes first to allow recursive reachability analysis.
@@ -685,12 +729,16 @@ def main():
         verbose=config["verbose"],
         ignore_names=config["ignore_names"],
         ignore_decorators=config["ignore_decorators"],
+        jedi=config["jedi"],
     )
     vulture.scavenge(config["paths"], exclude=config["exclude"])
-    sys.exit(
-        vulture.report(
+    try:
+        exit_code = vulture.report(
             min_confidence=config["min_confidence"],
             sort_by_size=config["sort_by_size"],
             make_whitelist=config["make_whitelist"],
         )
-    )
+    except JediAnalysisError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        sys.exit(ExitCode.InvalidInput)
+    sys.exit(exit_code)

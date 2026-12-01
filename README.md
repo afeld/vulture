@@ -229,6 +229,14 @@ defined and used objects. Afterwards, it reports the objects which have
 been defined, but not used. This analysis ignores scopes and only takes
 object names into account.
 
+For experimental scope-aware function and method reference analysis, run
+`pip install 'vulture[jedi]'` and pass `--jedi` (or set `jedi = true` in
+configuration).
+Jedi resolves references in the scanned code, including non-call references
+such as callbacks. Unresolved references and Vulture's dynamic-use heuristics
+still suppress matching names conservatively. Other types of unused code and
+unreachable-code analysis continue to use Vulture's existing analysis.
+
 Vulture also detects unreachable code by looking for code after
 `return`, `break`, `continue` and `raise` statements, and by searching
 for unsatisfiable `if`- and `while`-conditions.

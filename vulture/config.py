@@ -21,6 +21,7 @@ DEFAULTS = {
     "exclude": [],
     "ignore_decorators": [],
     "ignore_names": [],
+    "jedi": False,
     "make_whitelist": False,
     "sort_by_size": False,
     "verbose": False,
@@ -142,6 +143,13 @@ def _parse_args(args=None):
         default=missing,
         help=f'Comma-separated list of names to ignore (e.g., "visit_*,do_*").'
         f" {glob_help}",
+    )
+    parser.add_argument(
+        "--jedi",
+        action="store_true",
+        default=missing,
+        help="Use Jedi to resolve function and method references"
+        " (experimental).",
     )
     parser.add_argument(
         "--make-whitelist",
